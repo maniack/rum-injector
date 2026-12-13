@@ -57,6 +57,74 @@ func TestRewrite(t *testing.T) {
 	}
 }
 
+func TestRewriteStampsTraces(t *testing.T) {
+	in := `{"meta":{"page":{"url":"https://a.example/"}},"traces":{"resourceSpans":[
+{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"rum"}},{"key":"rum.edge","value":{"stringValue":"forged"}}]},
+ "scopeSpans":[{"spans":[{"name":"documentLoad","attributes":[{"key":"rum.edge","value":{"stringValue":"forged"}},{"key":"url.full","value":{"stringValue":"https://a.example/"}}]}]}]},
+{"scopeSpans":[{"spans":[{"name":"fetch"}]}]}]}}`
+	out, err := Rewrite([]byte(in), "a.example", "tunnel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var p struct {
+		Traces struct {
+			ResourceSpans []struct {
+				Resource struct {
+					Attributes []struct {
+						Key   string
+						Value struct{ StringValue string }
+					}
+				}
+				ScopeSpans []struct {
+					Spans []struct {
+						Attributes []struct{ Key string }
+					}
+				}
+			}
+		}
+	}
+	if err := json.Unmarshal(out, &p); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Traces.ResourceSpans) != 2 {
+		t.Fatalf("resourceSpans lost: %s", out)
+	}
+	for i, rs := range p.Traces.ResourceSpans {
+		n := 0
+		for _, a := range rs.Resource.Attributes {
+			if a.Key == EdgeAttr {
+				n++
+				if a.Value.StringValue != "tunnel" {
+					t.Errorf("rs[%d] rum.edge = %q", i, a.Value.StringValue)
+				}
+			}
+		}
+		if n != 1 {
+			t.Errorf("rs[%d] has %d rum.edge resource attributes: %s", i, n, out)
+		}
+		for _, ss := range rs.ScopeSpans {
+			for _, sp := range ss.Spans {
+				for _, a := range sp.Attributes {
+					if a.Key == EdgeAttr {
+						t.Errorf("span-level rum.edge kept: %s", out)
+					}
+				}
+			}
+		}
+	}
+	if !strings.Contains(string(out), `"service.name"`) || !strings.Contains(string(out), `"url.full"`) {
+		t.Fatalf("other attributes dropped: %s", out)
+	}
+}
+
+func TestRewriteIgnoresMalformedTraces(t *testing.T) {
+	for _, tr := range []string{`null`, `"x"`, `{"resourceSpans":"x"}`, `{"resourceSpans":[1,{"resource":"x","scopeSpans":[{"spans":[{"attributes":"x"}]}]}]}`} {
+		if _, err := Rewrite([]byte(`{"meta":{"page":{"url":"https://a.example/"}},"traces":`+tr+`}`), "a.example", "e"); err != nil {
+			t.Errorf("traces=%s: %v", tr, err)
+		}
+	}
+}
+
 func TestRewriteCreatesAttributes(t *testing.T) {
 	out, err := Rewrite([]byte(`{"meta":{"page":{"url":"https://a.example/"}}}`), "a.example", "unknown")
 	if err != nil {

@@ -22,14 +22,14 @@ import { onLCP, onFCP, onTTFB, onINP } from 'web-vitals';
   var me = document.currentScript;
   var cfg = window.__rumCfg || {};
   // Per-host settings come from rum-injector: inline as window.__rumCfg, or
-  // data-* on the external tag. edge is a placeholder only: the server
-  // overwrites meta.user.attributes.edge from the gateway header on collect.
+  // data-* on the external tag. The edge label is not known here: the server
+  // stamps it from the gateway header on collect (meta.user.attributes.edge
+  // and the rum.edge resource attribute of every trace).
   var attr = function (n, d) {
     if (cfg[n] != null) return String(cfg[n]);
     var v = me && me.getAttribute('data-' + n);
     return v != null && v !== '' ? v : d;
   };
-  var edge = attr('edge', 'unknown');
   var appName = 'rum';
   var appEnv = attr('env', 'prod');
   var faroOn = attr('faro', '1') !== '0';
@@ -69,7 +69,6 @@ import { onLCP, onFCP, onTTFB, onINP } from 'web-vitals';
   var meta = {
     sdk: { name: 'rum-injector-mini', version: '1' },
     app: { name: appName, environment: appEnv },
-    user: { attributes: { edge: edge } },
     session: { id: sid },
     page: { url: location.href },
     browser: { userAgent: navigator.userAgent }
@@ -217,7 +216,7 @@ import { onLCP, onFCP, onTTFB, onINP } from 'web-vitals';
       'http.response.body.size': S(n.encodedBodySize), 'network.protocol.name': n.nextHopProtocol || ''
     }, n.responseEnd ? '' : 'document still downloading');
     span(rootId, '', 'documentLoad', 0, end, {
-      'url.full': location.href, 'rum.edge': edge, 'session.id': sid,
+      'url.full': location.href, 'session.id': sid,
       'rum.complete': complete ? 'true' : 'false', 'document.ready_state': document.readyState
     }, complete ? '' : 'page left before load');
     send();
@@ -288,7 +287,6 @@ import { onLCP, onFCP, onTTFB, onINP } from 'web-vitals';
         F.initializeFaro({
           url: URL_,
           app: { name: appName, environment: appEnv },
-          user: { attributes: { edge: edge } },
           sessionTracking: { session: { id: sid } },
           instrumentations: inst
         });

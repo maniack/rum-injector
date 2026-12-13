@@ -46,10 +46,14 @@ func NormalizeHost(authority string) string {
 	return strings.TrimSuffix(h, ".")
 }
 
+// EdgeAttr is the OTLP attribute that carries the edge label on traces.
+const EdgeAttr = "rum.edge"
+
 // Rewrite checks that the beacon belongs to host (so page_url cannot be
-// forged to another site) and stamps meta.user.attributes.edge with the
-// gateway's value, dropping any client-supplied country. Everything else is
-// passed through untouched.
+// forged to another site) and stamps the gateway's edge label on
+// meta.user.attributes.edge and on the resource of every OTLP resourceSpans
+// entry (as rum.edge), dropping any client-supplied country and span-level
+// rum.edge. Everything else is passed through untouched.
 func Rewrite(body []byte, host, edge string) ([]byte, error) {
 	if len(body) > MaxSize {
 		return nil, ErrTooLarge
@@ -85,6 +89,7 @@ func Rewrite(body []byte, host, edge string) ([]byte, error) {
 	}
 	attrs["edge"] = edge
 	delete(attrs, "country")
+	stampTraces(p["traces"], edge)
 
 	var out bytes.Buffer
 	enc := json.NewEncoder(&out)
@@ -93,4 +98,53 @@ func Rewrite(body []byte, host, edge string) ([]byte, error) {
 		return nil, ErrInvalid
 	}
 	return bytes.TrimRight(out.Bytes(), "\n"), nil
+}
+
+// stampTraces sets rum.edge on each resourceSpans[].resource and removes any
+// rum.edge the client put on individual spans, so the trace side carries the
+// same trusted label as meta. Malformed trace payloads are left as they are.
+func stampTraces(traces any, edge string) {
+	t, _ := traces.(map[string]any)
+	rss, _ := t["resourceSpans"].([]any)
+	for _, r := range rss {
+		rs, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		res, _ := rs["resource"].(map[string]any)
+		if res == nil {
+			res = map[string]any{}
+			rs["resource"] = res
+		}
+		res["attributes"] = setAttr(res["attributes"], EdgeAttr, edge)
+		sss, _ := rs["scopeSpans"].([]any)
+		for _, ss := range sss {
+			ssm, _ := ss.(map[string]any)
+			spans, _ := ssm["spans"].([]any)
+			for _, sp := range spans {
+				if spm, ok := sp.(map[string]any); ok {
+					if a, ok := spm["attributes"].([]any); ok {
+						spm["attributes"] = dropAttr(a, EdgeAttr)
+					}
+				}
+			}
+		}
+	}
+}
+
+func setAttr(attrs any, key, val string) []any {
+	a, _ := attrs.([]any)
+	a = dropAttr(a, key)
+	return append(a, map[string]any{"key": key, "value": map[string]any{"stringValue": val}})
+}
+
+func dropAttr(a []any, key string) []any {
+	out := a[:0:0]
+	for _, kv := range a {
+		if m, ok := kv.(map[string]any); ok && m["key"] == key {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }

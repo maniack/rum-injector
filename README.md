@@ -109,7 +109,8 @@ Grafana Alloy's `faro.receiver` takes it as is:
 
 - `meta.app.name` is `rum` (also the trace `service.name`), `meta.app.environment` comes from `--environment`;
 - `meta.page.url` is the current page (checked against the request host);
-- `meta.user.attributes.edge` is set by the server from `--edge-header`;
+- `meta.user.attributes.edge` and the `rum.edge` resource attribute of every
+  trace are set by the server from `--edge-header` (the page never sends them);
 - events:
   - `faro.performance.navigation` (with `pageLoadTime`, `ttfb`, ...);
   - `faro.performance.resource` (network-fetched resources, Faro's attribute names);

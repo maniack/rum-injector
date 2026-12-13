@@ -61,9 +61,10 @@ B=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:10000/__rum/nope)
 check "/__rum/unknown is 404" '[[ $B == 404 ]]'
 
 C=$(curl -s -o /dev/null -w '%{http_code}' -H x-rum-edge:tunnel -H 'Content-Type: application/json' \
-  --data '{"meta":{"page":{"url":"http://localhost/x"},"user":{"attributes":{"country":"DE","edge":"cdn"}}}}' http://localhost:10000/__rum/collect)
+  --data '{"meta":{"page":{"url":"http://localhost/x"},"user":{"attributes":{"country":"DE","edge":"cdn"}}},"traces":{"resourceSpans":[{"scopeSpans":[{"spans":[{"name":"documentLoad","attributes":[{"key":"rum.edge","value":{"stringValue":"forged"}}]}]}]}]}}' http://localhost:10000/__rum/collect)
 sleep 0.5
 check "collect 202 and forwarded with edge stamped" '[[ $C == 202 ]] && grep -q "\"edge\":\"tunnel\"" "$OUT/collector.log" && ! grep -q country "$OUT/collector.log"'
+check "trace resource carries rum.edge=tunnel, forged span attr dropped" 'grep -q "\"key\":\"rum.edge\",\"value\":{\"stringValue\":\"tunnel\"}" "$OUT/collector.log" && ! grep -q forged "$OUT/collector.log"'
 C=$(curl -s -o /dev/null -w '%{http_code}' --data '{"meta":{"page":{"url":"https://evil.example/"}}}' http://localhost:10000/__rum/collect)
 check "forged page_url rejected (403)" '[[ $C == 403 ]]'
 

@@ -20,5 +20,6 @@ FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /rum-injector /rum-injector
 COPY --from=web /web/dist /assets
 EXPOSE 9001 8080 8081
-USER nonroot:nonroot
+# numeric, so runAsNonRoot can verify it (distroless nonroot = 65532)
+USER 65532:65532
 ENTRYPOINT ["/rum-injector"]
