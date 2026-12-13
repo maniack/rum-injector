@@ -1,0 +1,15 @@
+{
+  "name": "rum-injector-web",
+  "private": true,
+  "scripts": {
+    "build": "esbuild rum-mini.js --bundle --minify --format=iife --target=es2019 --outfile=dist/m.js && mkdir -p dist/sdk && cp node_modules/@grafana/faro-web-sdk/dist/bundle/faro-web-sdk.iife.js dist/sdk/faro-web-sdk-2.16.0.iife.js && cp node_modules/@grafana/faro-web-tracing/dist/bundle/faro-web-tracing.iife.js dist/sdk/faro-web-tracing-2.16.0.iife.js"
+  },
+  "dependencies": {
+    "web-vitals": "6.2.3",
+    "@grafana/faro-web-sdk": "2.16.0",
+    "@grafana/faro-web-tracing": "2.16.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
