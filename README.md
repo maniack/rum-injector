@@ -102,6 +102,39 @@ Things to know:
   Responses run in reverse order, so the WAF inspects the original page and the
   injection happens last.
 
+### Clean ext_proc stream close (optional)
+
+By default Envoy ends each ext_proc stream with a reset once it has the last
+response it needs. Nothing fails, but the `async ...ExternalProcessor.Process
+egress` span in Envoy's traces is marked `canceled`, and
+`rum_injector_streams_ended_total{how="canceled"}` grows. Envoy (checked on
+1.40) can close the stream gracefully instead: it half-closes, the service
+answers with gRPC `OK`, and the span ends with status code 0. This is the
+runtime flag `envoy.reloadable_features.ext_proc_graceful_grpc_close` (off by
+default). The service needs no change for it. It is gateway-wide, so it
+applies to every ext_proc filter on that Envoy:
+
+```yaml
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+spec:
+  bootstrap:
+    type: JSONPatch
+    jsonPatches:
+    - op: add
+      # the first layer of Envoy Gateway's default bootstrap is a static_layer;
+      # check yours with `egctl config envoy-proxy bootstrap`
+      path: /layered_runtime/layers/0/static_layer/envoy.reloadable_features.ext_proc_graceful_grpc_close
+      value: true
+```
+
+Once it is on, `how="half_close"` replaces `how="canceled"`. Envoy waits up
+to 1 s (`envoy.filters.http.ext_proc.remote_close_timeout_milliseconds`) for the service to
+close, then resets the stream anyway.
+
+A server that ends the stream itself after its last response does not help.
+Envoy has already reset the stream by the time the trailers arrive.
+
 ## What the collector sends
 
 Faro wire format (`meta`, `events`, `measurements`, `traces` as OTLP JSON), so
@@ -135,12 +168,15 @@ Sampling is per browser tab session (`sessionStorage`).
 - `rum_injector_message_duration_seconds{phase}`: server-side time per ext_proc
   message.
 - `rum_injector_streams`.
+- `rum_injector_streams_ended_total{how}`: `half_close` (Envoy closed the
+  stream gracefully), `canceled` (Envoy reset it), `error`.
 
 ## Development
 
 ```sh
 go test ./...                 # unit tests
 test/e2e/run.sh               # real Envoy 1.40 in docker: injection, CSP, gzip, 600 KB page, collect, fail-open
+GRACEFUL=1 test/e2e/run.sh    # same with ext_proc_graceful_grpc_close: every stream half-closes, none reset
 docker buildx build --platform linux/amd64 --build-arg VERSION=v0.1.0 -t <registry>/rum-injector:v0.1.0 .
 ```
 

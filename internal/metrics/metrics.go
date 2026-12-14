@@ -27,6 +27,10 @@ type Metrics struct {
 	MessageDuration *prometheus.HistogramVec
 	// Streams is the number of open ext_proc streams.
 	Streams prometheus.Gauge
+	// StreamsEnded counts how ext_proc streams ended:
+	// half_close (Envoy closed gracefully, see ext_proc_graceful_grpc_close) |
+	// canceled (Envoy reset it, the default) | error.
+	StreamsEnded *prometheus.CounterVec
 }
 
 // New registers everything on a fresh registry with Go/process collectors.
@@ -55,7 +59,10 @@ func New() *Metrics {
 		Streams: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "rum_injector_streams", Help: "Open ext_proc streams.",
 		}),
+		StreamsEnded: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "rum_injector_streams_ended_total", Help: "How ext_proc streams ended.",
+		}, []string{"how"}),
 	}
-	r.MustRegister(m.Requests, m.Responses, m.Injections, m.Beacons, m.MessageDuration, m.Streams)
+	r.MustRegister(m.Requests, m.Responses, m.Injections, m.Beacons, m.MessageDuration, m.Streams, m.StreamsEnded)
 	return m
 }

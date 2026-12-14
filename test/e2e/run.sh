@@ -1,11 +1,23 @@
 #!/usr/bin/env bash
 # End-to-end check against a real Envoy (docker) with the ext_proc settings
 # Envoy Gateway renders. Usage: test/e2e/run.sh   (needs docker, python3, curl)
+# GRACEFUL=1 turns on Envoy's envoy.reloadable_features.ext_proc_graceful_grpc_close
+# and checks that every ext_proc stream then ends with a half-close + OK
+# instead of a reset (a CANCELLED span).
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=../..
 OUT=$(mktemp -d)
 ENVOY_IMAGE=${ENVOY_IMAGE:-envoyproxy/envoy:v1.40-latest}
+GRACEFUL=${GRACEFUL:-0}
+echo "--- graceful_grpc_close=$GRACEFUL"
+cp envoy.yaml "$OUT/envoy.yaml"
+[[ $GRACEFUL == 1 ]] && cat >>"$OUT/envoy.yaml" <<'YAML'
+layered_runtime:
+  layers:
+  - name: static
+    static_layer: {envoy.reloadable_features.ext_proc_graceful_grpc_close: true}
+YAML
 pids=()
 cleanup() { for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; docker rm -f rum-e2e-envoy >/dev/null 2>&1 || true; }
 trap cleanup EXIT
@@ -20,12 +32,18 @@ start_injector() {
     --log-level debug 2>>"$OUT/injector.log" & INJ=$!; pids+=($INJ)
 }
 start_injector
-docker run -d --name rum-e2e-envoy -p 10000:10000 -v "$PWD/envoy.yaml:/etc/envoy/envoy.yaml:ro" \
+docker run -d --name rum-e2e-envoy -p 10000:10000 -p 19901:9901 -v "$OUT/envoy.yaml:/etc/envoy/envoy.yaml:ro" \
   --add-host host.docker.internal:host-gateway "$ENVOY_IMAGE" >/dev/null
 # Ready = the injector answers through Envoy (fail-open would mask it on other paths).
 ready=0
 for _ in $(seq 150); do curl -fs -o /dev/null http://localhost:10000/__rum/m.js && { ready=1; break; }; sleep 0.2; done
 [[ $ready == 1 ]] || { echo "Envoy never reached the injector"; docker logs rum-e2e-envoy 2>&1 | tail -20; exit 1; }
+# ext_proc counters relative to now: the readiness loop may have failed open.
+curl -s localhost:19901/stats >"$OUT/stats0"
+stat1() { awk -v k="ext_proc.$1: " 'index($0,k){print $2; f=1; exit} END{if(!f) print 0}' "$2"; }
+stat() { curl -s localhost:19901/stats >"$OUT/stats1"; echo $(( $(stat1 "$1" "$OUT/stats1") - $(stat1 "$1" "$OUT/stats0") )); }
+ended0() { curl -s localhost:18081/metrics | awk -v k="rum_injector_streams_ended_total{how=\"$1\"} " 'index($0,k)==1{print $2; f=1} END{if(!f) print 0}'; }
+HC0=$(ended0 half_close); CN0=$(ended0 canceled)
 
 fail=0
 check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
@@ -71,6 +89,19 @@ check "forged page_url rejected (403)" '[[ $C == 403 ]]'
 rh() { curl -s localhost:18081/metrics | awk '/^rum_injector_message_duration_seconds_count\{phase="response_headers"\}/{print $2}'; }
 before=$(rh); for _ in 1 2 3 4 5; do curl -s -o /dev/null -H 'Accept: */*' http://localhost:10000/app.js; done; after=$(rh)
 check "static: response headers not sent to injector ($before -> $after)" '[[ $before == "$after" ]]'
+
+# Envoy's view of the streams since ready (before the hang/down checks, which fail open on purpose).
+sleep 0.3
+started=$(stat streams_started); closed=$(stat streams_closed)
+bad=$(( $(stat streams_failed) + $(stat failure_mode_allowed) + $(stat message_timeouts) + $(stat spurious_msgs_received) ))
+hc=$(( $(ended0 half_close) - HC0 )); cn=$(( $(ended0 canceled) - CN0 ))
+echo "     envoy ext_proc: started=$started closed=$closed failed+fail_open+timeouts+spurious=$bad; injector ended: half_close=$hc canceled=$cn"
+check "ext_proc: no failures, timeouts, fail-open or spurious messages" '[[ $bad == 0 && $started -gt 0 ]]'
+if [[ $GRACEFUL == 1 ]]; then
+  check "graceful: every stream half-closed by Envoy, none reset" '[[ $hc == "$started" && $cn == 0 ]]'
+else
+  check "default: Envoy resets streams (CANCELLED)" '[[ $cn -gt 0 ]]'
+fi
 
 kill -STOP $INJ
 T=$(get -o /dev/null -w '%{http_code} %{time_total}' http://localhost:10000/)

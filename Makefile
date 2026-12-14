@@ -17,6 +17,7 @@ web:
 # Real Envoy in docker against the injector; needs docker, python3, node.
 e2e: web
 	test/e2e/run.sh
+	GRACEFUL=1 test/e2e/run.sh
 
 image:
 	docker buildx build --platform linux/amd64 --build-arg VERSION=$${VERSION:-dev} -t rum-injector:dev --load .

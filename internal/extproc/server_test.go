@@ -11,6 +11,11 @@ import (
 	"strings"
 	"testing"
 
+	dto "github.com/prometheus/client_model/go"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	filterv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
@@ -237,5 +242,29 @@ func TestCollect(t *testing.T) {
 	}
 	if r := reqHeaders(&stream{}, s, true, ":authority", "kb.example.com", ":path", "/__rum/collect", ":method", "POST"); r.GetImmediateResponse().GetStatus().GetCode() != 400 {
 		t.Fatalf("empty collect must 400")
+	}
+}
+
+type fakeStream struct {
+	grpc.ServerStream
+	end error
+}
+
+func (f *fakeStream) Recv() (*extprocv3.ProcessingRequest, error) { return nil, f.end }
+func (f *fakeStream) Send(*extprocv3.ProcessingResponse) error    { return nil }
+
+func TestStreamsEnded(t *testing.T) {
+	s, _ := newServer(t)
+	for _, end := range []error{io.EOF, status.Error(codes.Canceled, "reset"), status.Error(codes.Unavailable, "x")} {
+		_ = s.Process(&fakeStream{end: end})
+	}
+	for how, want := range map[string]float64{"half_close": 1, "canceled": 1, "error": 1} {
+		var m dto.Metric
+		if err := s.Metrics.StreamsEnded.WithLabelValues(how).Write(&m); err != nil {
+			t.Fatal(err)
+		}
+		if got := m.GetCounter().GetValue(); got != want {
+			t.Errorf("streams_ended{how=%q} = %v; want %v", how, got, want)
+		}
 	}
 }

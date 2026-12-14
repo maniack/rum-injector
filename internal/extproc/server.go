@@ -65,12 +65,15 @@ func (s *Server) Process(srv extprocv3.ExternalProcessor_ProcessServer) error {
 	for {
 		req, err := srv.Recv()
 		if errors.Is(err, io.EOF) {
+			s.Metrics.StreamsEnded.WithLabelValues("half_close").Inc()
 			return nil
 		}
 		if err != nil {
 			if status.Code(err) == codes.Canceled {
+				s.Metrics.StreamsEnded.WithLabelValues("canceled").Inc()
 				return nil
 			}
+			s.Metrics.StreamsEnded.WithLabelValues("error").Inc()
 			return err
 		}
 		start := time.Now()
