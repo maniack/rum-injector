@@ -102,38 +102,22 @@ Things to know:
   Responses run in reverse order, so the WAF inspects the original page and the
   injection happens last.
 
-### Clean ext_proc stream close (optional)
+### `canceled` ext_proc spans are expected
 
-By default Envoy ends each ext_proc stream with a reset once it has the last
-response it needs. Nothing fails, but the `async ...ExternalProcessor.Process
-egress` span in Envoy's traces is marked `canceled`, and
-`rum_injector_streams_ended_total{how="canceled"}` grows. Envoy (checked on
-1.40) can close the stream gracefully instead: it half-closes, the service
-answers with gRPC `OK`, and the span ends with status code 0. This is the
-runtime flag `envoy.reloadable_features.ext_proc_graceful_grpc_close` (off by
-default). The service needs no change for it. It is gateway-wide, so it
-applies to every ext_proc filter on that Envoy:
+Envoy marks its `async ...ExternalProcessor.Process egress` span `canceled`
+whenever it closes the stream first, and it always does once it has the last
+response it needs (`AsyncStreamImpl::closeStream()` tags every client-side
+close that way). It is not an error and the service cannot change it: a
+server-side close loses the race. To find real ext_proc failures, filter on
+`error=true` or watch Envoy's `streams_failed` and `failure_mode_allowed`.
 
-```yaml
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: EnvoyProxy
-spec:
-  bootstrap:
-    type: JSONPatch
-    jsonPatches:
-    - op: add
-      # the first layer of Envoy Gateway's default bootstrap is a static_layer;
-      # check yours with `egctl config envoy-proxy bootstrap`
-      path: /layered_runtime/layers/0/static_layer/envoy.reloadable_features.ext_proc_graceful_grpc_close
-      value: true
-```
-
-Once it is on, `how="half_close"` replaces `how="canceled"`. Envoy waits up
-to 1 s (`envoy.filters.http.ext_proc.remote_close_timeout_milliseconds`) for the service to
-close, then resets the stream anyway.
-
-A server that ends the stream itself after its last response does not help.
-Envoy has already reset the stream by the time the trailers arrive.
+Do not turn on `envoy.reloadable_features.ext_proc_graceful_grpc_close` to
+"fix" it. Envoy then half-closes and waits for the service's `OK`
+(`rum_injector_streams_ended_total{how="half_close"}`), but the span is still
+finished as `canceled` at the half-close. Up to 1.40 it is finished a second
+time on the server's close, which duplicates the span and can crash with the
+Zipkin tracer (fixed upstream in envoyproxy/envoy#49985, not backported to
+1.40).
 
 ## What the collector sends
 
@@ -176,7 +160,7 @@ Sampling is per browser tab session (`sessionStorage`).
 ```sh
 go test ./...                 # unit tests
 test/e2e/run.sh               # real Envoy 1.40 in docker: injection, CSP, gzip, 600 KB page, collect, fail-open
-GRACEFUL=1 test/e2e/run.sh    # same with ext_proc_graceful_grpc_close: every stream half-closes, none reset
+GRACEFUL=1 test/e2e/run.sh    # same with Envoy's ext_proc_graceful_grpc_close (stream-level only)
 docker buildx build --platform linux/amd64 --build-arg VERSION=v0.1.0 -t <registry>/rum-injector:v0.1.0 .
 ```
 
